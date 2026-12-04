@@ -3,11 +3,39 @@
 
 const TAP = [
   ["", "Default"],
-  ["toggle", "Toggle"],
+  ["toggle", "Turn on / off"],
   ["more-info", "Show details"],
   ["none", "Do nothing"],
-  ["run", "Run a script or scene"],
+  ["run", "Run a scene or routine"],
 ];
+// What things are called for people who don't know entity domains.
+const KINDS = {
+  light: "Light", switch: "Switch", input_boolean: "Switch", fan: "Fan", cover: "Blind / cover", climate: "Heating / AC",
+  media_player: "Speaker / TV", lock: "Lock", scene: "Scene", script: "Routine", button: "Button", input_button: "Button",
+  vacuum: "Vacuum", humidifier: "Humidifier", water_heater: "Water heater", valve: "Valve", siren: "Siren",
+  sensor: "Sensor", binary_sensor: "Sensor", camera: "Camera", automation: "Automation", person: "Person",
+  weather: "Weather", remote: "Remote", alarm_control_panel: "Alarm", number: "Setting", select: "Setting", input_number: "Setting",
+};
+// Filter chips in the picker: label, domains (null = everything)
+const GROUPS = [
+  ["Lights", ["light"]],
+  ["Switches", ["switch", "input_boolean"]],
+  ["Scenes", ["scene"]],
+  ["Routines", ["script"]],
+  ["Heating & AC", ["climate", "fan", "humidifier", "water_heater"]],
+  ["Blinds", ["cover", "valve"]],
+  ["Speakers & TVs", ["media_player"]],
+  ["Locks", ["lock", "alarm_control_panel"]],
+  ["Sensors", ["sensor", "binary_sensor", "weather"]],
+  ["Everything", null],
+];
+const DOMAIN_ICON = {
+  light: "mdi:lightbulb", switch: "mdi:toggle-switch", input_boolean: "mdi:toggle-switch", fan: "mdi:fan", cover: "mdi:blinds",
+  climate: "mdi:thermostat", media_player: "mdi:speaker", lock: "mdi:lock", scene: "mdi:palette", script: "mdi:script-text",
+  button: "mdi:gesture-tap-button", sensor: "mdi:eye", binary_sensor: "mdi:checkbox-blank-circle-outline", vacuum: "mdi:robot-vacuum",
+};
+const domainOf = (id) => String(id || "").split(".")[0];
+
 const ENTITY_CARDS = new Set(["tile", "entity", "button", "light", "thermostat", "media-control", "sensor", "gauge"]);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -24,7 +52,7 @@ class DashboardEditorsPanel extends HTMLElement {
     this._dirty = false;
     this._json = false; // advanced JSON mode
     this._msg = "";
-    this._entityCount = -1;
+    this._pick = null; // open picker: {mode: "set"|"add"|"target", v, s, c, group, q}
     this._onBeforeUnload = (e) => {
       if (this._dirty) e.preventDefault();
     };
@@ -34,11 +62,6 @@ class DashboardEditorsPanel extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first) this._loadList();
-    const n = Object.keys(hass.states).length;
-    if (n !== this._entityCount && this._list) {
-      this._entityCount = n;
-      this._fillEntities();
-    }
     if (this._menu) this._menu.hass = hass;
   }
 
@@ -161,15 +184,24 @@ class DashboardEditorsPanel extends HTMLElement {
     root.innerHTML = `<style>${CSS}</style>
       <div class="toolbar"><span id="menu"></span><div class="title">Edit dashboards</div></div>
       <div class="content">${this._body()}</div>
-      <datalist id="entities"></datalist>`;
+      ${this._pick ? this._pickerHtml() : ""}`;
     if (customElements.get("ha-menu-button")) {
       this._menu = document.createElement("ha-menu-button");
       this._menu.hass = this._hass;
       this._menu.narrow = this._narrow;
       root.getElementById("menu").appendChild(this._menu);
     }
-    this._fillEntities();
     this._bind();
+    this._icons(root);
+    if (this._pick) {
+      this._fillPicker();
+      const q = root.getElementById("pick-q");
+      q.addEventListener("input", () => {
+        this._pick.q = q.value;
+        this._fillPicker();
+      });
+      if (!matchMedia("(pointer: coarse)").matches) q.focus(); // no surprise keyboard on phones
+    }
   }
 
   _body() {
@@ -222,7 +254,7 @@ class DashboardEditorsPanel extends HTMLElement {
         </span></div>`
       }
       ${cards || `<p class="muted">No cards yet.</p>`}
-      <button data-act="add-card" ${at}>+ Add tile</button>
+      <button data-act="add-card" ${at}>+ Add a light, switch or other thing</button>
     </div>`;
   }
 
@@ -241,23 +273,145 @@ class DashboardEditorsPanel extends HTMLElement {
     const custom = kind === "custom" ? `<option value="custom" selected>Custom (kept)</option>` : "";
     return `<div class="card">
       <div class="grid">
-        <label>Entity<input list="entities" ${at} data-field="entity" value="${esc(card.entity)}" placeholder="light.kitchen"></label>
-        <label>Name<input ${at} data-field="name" value="${esc(card.name)}" placeholder="${esc(st ? st.attributes.friendly_name : "")}"></label>
-        <label>Icon<input ${at} data-field="icon" value="${esc(card.icon)}" placeholder="Automatic"></label>
+        <label class="wide">Controls<button class="pickbtn" data-act="pick" ${at}>${this._thingHtml(card.entity)}</button></label>
+        <label>Name on the tile<input ${at} data-field="name" value="${esc(card.name)}" placeholder="${esc(this._info(card.entity).name)}"></label>
+        <label>Icon (optional)<input ${at} data-field="icon" value="${esc(card.icon)}" placeholder="Automatic"></label>
         <label>When tapped<select ${at} data-field="tap">${custom}${tapOpts}</select></label>
-        ${kind === "run" ? `<label>Script or scene<input list="entities" ${at} data-field="target" value="${esc(this._tapTarget(card))}" placeholder="script.goodnight"></label>` : ""}
+        ${kind === "run" ? `<label class="wide">Scene or routine to run<button class="pickbtn" data-act="pick-target" ${at}>${this._thingHtml(this._tapTarget(card))}</button></label>` : ""}
       </div>
-      <div class="foot"><span class="muted">${st ? `${esc(card.type)} · now ${esc(st.state)}` : card.entity ? "Unknown entity" : ""}</span>${tools}</div>
+      <div class="foot"><span class="muted">${st ? `Now: ${esc(this._stateText(st))}` : ""}</span>${tools}</div>
     </div>`;
   }
 
-  _fillEntities() {
-    const dl = this.shadowRoot.getElementById("entities");
-    if (!dl || !this._hass) return;
-    dl.innerHTML = Object.values(this._hass.states)
-      .sort((a, b) => a.entity_id.localeCompare(b.entity_id))
-      .map((s) => `<option value="${esc(s.entity_id)}">${esc(s.attributes.friendly_name || "")}</option>`)
-      .join("");
+  // ---- friendly names and the picker ----------------------------------------
+
+  // {name, area, kind, hidden, exists} for an entity, from what the frontend already knows.
+  _info(id) {
+    const h = this._hass;
+    const st = h.states[id];
+    const reg = (h.entities || {})[id] || {};
+    const dev = reg.device_id ? (h.devices || {})[reg.device_id] : null;
+    const areaId = reg.area_id || (dev && dev.area_id);
+    const area = areaId && h.areas && h.areas[areaId] ? h.areas[areaId].name : "";
+    let name = (st && st.attributes.friendly_name) || reg.name || id || "";
+    // "Bedroom Big light" in the Bedroom reads better as "Big light"
+    // ("Big light bathroom" too)
+    const al = area.toLowerCase(), nl = name.toLowerCase();
+    if (area && name.length > area.length + 1) {
+      if (nl.startsWith(al + " ")) name = name.slice(area.length + 1);
+      else if (nl.endsWith(" " + al)) name = name.slice(0, -area.length - 1);
+    }
+    const raw = domainOf(id).replace(/_/g, " ");
+    const kind = KINDS[domainOf(id)] || raw.charAt(0).toUpperCase() + raw.slice(1);
+    return { name, area, kind, hidden: !!(reg.hidden || reg.entity_category), exists: !!st };
+  }
+
+  _stateText(st) {
+    const s = st.state;
+    if (s === "unavailable") return "not reachable";
+    if (s === "on" || s === "off") {
+      const b = st.attributes.brightness;
+      return s === "on" && b ? `on, ${Math.round((b * 100) / 255)}%` : s;
+    }
+    const u = st.attributes.unit_of_measurement;
+    return u ? `${s} ${u}` : s.replace(/_/g, " ");
+  }
+
+  _thingHtml(id) {
+    if (!id) return `<span class="ph">Choose…</span>`;
+    const i = this._info(id);
+    if (!i.exists) return `<span class="ph">Missing: ${esc(id)}</span>`;
+    return `<span class="ic" data-icon-entity="${esc(id)}"></span><span class="tx"><b>${esc(i.name)}</b><small>${esc([i.area, i.kind].filter(Boolean).join(" · "))}</small></span>`;
+  }
+
+  _openPick(mode, ref) {
+    const cur = mode === "set" ? ref.card.entity : "";
+    const d = domainOf(cur);
+    let group = GROUPS.findIndex(([, ds]) => ds && ds.includes(d));
+    if (group < 0) group = 0;
+    this._pick = { mode, v: +ref.d.v, s: +ref.d.s, c: ref.d.c === undefined ? -1 : +ref.d.c, group, q: "" };
+    this._render();
+  }
+
+  _pickerHtml() {
+    const p = this._pick;
+    const title = p.mode === "add" ? "What should the tile control?" : p.mode === "target" ? "Which scene or routine?" : "Change what the tile controls";
+    const chips =
+      p.mode === "target"
+        ? ""
+        : `<div class="chips">${GROUPS.map(([l], i) => `<button class="chip ${i === p.group && !p.q ? "on" : ""}" data-group="${i}">${l}</button>`).join("")}</div>`;
+    return `<div class="scrim" data-pick-close></div>
+      <div class="dialog" role="dialog" aria-label="${esc(title)}">
+        <div class="dhead"><b>${esc(title)}</b><button class="icon" data-pick-close title="Close">✕</button></div>
+        <input id="pick-q" type="search" placeholder="Search by name or room" value="${esc(p.q)}" autocomplete="off">
+        ${chips}
+        <div id="pick-list" class="plist"></div>
+      </div>`;
+  }
+
+  _fillPicker() {
+    const p = this._pick;
+    const box = this.shadowRoot.getElementById("pick-list");
+    const q = p.q.trim().toLowerCase();
+    // a search looks through everything; otherwise the chosen chip
+    const domains = p.mode === "target" ? ["scene", "script"] : q ? null : GROUPS[p.group][1];
+    const showHidden = !domains && !q; // "Everything" also lists hidden and diagnostic entities
+    const rows = [];
+    for (const id of Object.keys(this._hass.states)) {
+      if (domains && !domains.includes(domainOf(id))) continue;
+      const i = this._info(id);
+      if (i.hidden && !showHidden) continue;
+      if (q && !`${i.name} ${i.area} ${i.kind} ${id}`.toLowerCase().includes(q)) continue;
+      rows.push({ id, ...i });
+    }
+    rows.sort((a, b) => (a.area || "￿").localeCompare(b.area || "￿") || a.name.localeCompare(b.name));
+    let html = "",
+      area = null;
+    for (const r of rows.slice(0, 400)) {
+      if (r.area !== area) {
+        area = r.area;
+        html += `<div class="parea">${esc(area || "Not in a room")}</div>`;
+      }
+      html += `<button class="prow" data-pick="${esc(r.id)}"><span class="ic" data-icon-entity="${esc(r.id)}"></span>
+        <span class="tx"><b>${esc(r.name)}</b><small>${esc(r.kind)} · ${esc(this._stateText(this._hass.states[r.id]))}</small></span></button>`;
+    }
+    box.innerHTML = html || `<p class="muted">Nothing found${q ? ` for “${esc(p.q)}”` : ""}.</p>`;
+    if (rows.length > 400) box.insertAdjacentHTML("beforeend", `<p class="muted">Showing 400 of ${rows.length}. Type to narrow it down.</p>`);
+    this._icons(box);
+    box.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => this._picked(b.dataset.pick)));
+    this.shadowRoot.querySelectorAll(".chip[data-group]").forEach((c) => c.classList.toggle("on", !q && +c.dataset.group === p.group));
+  }
+
+  _picked(id) {
+    const p = this._pick;
+    const sec = this._sections(this._config.views[p.v])[p.s];
+    if (p.mode === "add") sec.cards.push({ type: "tile", entity: id });
+    else if (p.mode === "set") {
+      const card = sec.cards[p.c];
+      if (card.entity !== id) delete card.name; // the old name was for the old thing
+      card.entity = id;
+    } else this._setTap(sec.cards[p.c], "run", id);
+    this._pick = null;
+    this._changed(true);
+  }
+
+  // Real HA icons when the panel runs inside Home Assistant.
+  _icons(root) {
+    const stateIcon = customElements.get("ha-state-icon"),
+      icon = customElements.get("ha-icon");
+    root.querySelectorAll("[data-icon-entity]").forEach((el) => {
+      const id = el.dataset.iconEntity;
+      if (stateIcon) {
+        const i = document.createElement("ha-state-icon");
+        i.hass = this._hass;
+        i.stateObj = this._hass.states[id];
+        el.appendChild(i);
+      } else if (icon) {
+        const i = document.createElement("ha-icon");
+        i.icon = DOMAIN_ICON[domainOf(id)] || "mdi:circle-medium";
+        el.appendChild(i);
+      }
+    });
   }
 
   _updateBar() {
@@ -275,6 +429,19 @@ class DashboardEditorsPanel extends HTMLElement {
       el.addEventListener(el.tagName === "SELECT" ? "change" : "input", () => this._field(el, false));
       if (el.tagName !== "SELECT") el.addEventListener("change", () => this._field(el, true));
     });
+    root.querySelectorAll("[data-pick-close]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._pick = null;
+        this._render();
+      })
+    );
+    root.querySelectorAll("[data-group]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._pick.group = +b.dataset.group;
+        this._pick.q = "";
+        this._render();
+      })
+    );
     const ta = root.getElementById("json");
     if (ta) ta.addEventListener("input", () => this._changed(false));
   }
@@ -361,8 +528,11 @@ class DashboardEditorsPanel extends HTMLElement {
         view.sections.splice(si, 1);
         break;
       case "add-card":
-        sec.cards.push({ type: "tile", entity: "" });
-        break;
+        return this._openPick("add", this._ref(el));
+      case "pick":
+        return this._openPick("set", this._ref(el));
+      case "pick-target":
+        return this._openPick("target", this._ref(el));
       case "up":
         // never move above the section heading
         if (ci - 1 >= 0 && sec.cards[ci - 1].type !== "heading") swap(sec.cards, ci, ci - 1);
@@ -414,6 +584,27 @@ button.icon { padding:2px 8px; }
 label { display:flex; flex-direction:column; font-size:.85em; color:var(--secondary-text-color); gap:2px; }
 input, select, textarea { font:inherit; font-size:15px; padding:6px 8px; border-radius:6px; border:1px solid var(--divider-color);
   background:var(--input-fill-color, var(--secondary-background-color)); color:var(--primary-text-color); min-width:0; }
+.wide { grid-column:1 / -1; }
+.pickbtn, .prow { display:flex; align-items:center; gap:10px; width:100%; text-align:left; padding:8px 10px; min-height:44px;
+  background:var(--input-fill-color, var(--secondary-background-color)); }
+.prow { background:none; border:none; border-radius:8px; }
+.prow:hover, .prow:focus { background:var(--secondary-background-color); outline:none; }
+.tx { display:flex; flex-direction:column; min-width:0; }
+.tx b { font-weight:500; color:var(--primary-text-color); }
+.tx small { color:var(--secondary-text-color); font-size:.85em; }
+.ic { width:24px; display:flex; justify-content:center; color:var(--state-icon-color, var(--secondary-text-color)); flex:none; }
+.ic:empty { display:none; }
+.ph { color:var(--secondary-text-color); }
+.scrim { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:10; }
+.dialog { position:fixed; z-index:11; left:50%; top:5vh; transform:translateX(-50%); width:min(560px, calc(100vw - 24px)); max-height:90vh;
+  display:flex; flex-direction:column; gap:10px; padding:14px; box-sizing:border-box; border-radius:14px;
+  background:var(--card-background-color); box-shadow:0 8px 30px rgba(0,0,0,.35); }
+.dhead { display:flex; align-items:center; justify-content:space-between; font-size:1.1em; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; }
+.chip { padding:4px 10px; border-radius:16px; font-size:.9em; }
+.plist { overflow-y:auto; min-height:120px; }
+.parea { position:sticky; top:0; padding:8px 4px 4px; font-weight:500; font-size:.85em; text-transform:uppercase; letter-spacing:.04em;
+  color:var(--secondary-text-color); background:var(--card-background-color); }
 textarea { width:100%; box-sizing:border-box; min-height:70vh; font-family:monospace; font-size:13px; }
 `;
 

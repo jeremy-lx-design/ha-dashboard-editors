@@ -11,9 +11,12 @@ dashboard, a kid's room panel.
 
 - An **Edit dashboards** page in the sidebar, visible to everyone. Each person only sees the
   dashboards they were given. If they were given none, the page says so.
-- On that page they can rename views, add, move and remove sections and tiles, pick the
-  entity, name and icon of each tile, and choose what a tap does (toggle, details, nothing,
-  or run a script or scene). An **Advanced (JSON)** mode edits the whole dashboard for
+- On that page they can rename views, add, move and remove sections and tiles, rename
+  tiles, and choose what a tap does (turn on/off, details, nothing, or run a scene or
+  routine).
+- Nobody needs to know entity IDs: things are picked from a list grouped by room, with
+  plain names ("Light", "Blind", "Speaker / TV"), their current state, filters (Lights,
+  Switches, Scenes...) and a search by name or room. An **Advanced (JSON)** mode edits the whole dashboard for
   anything else. Cards it doesn't know are kept as they are.
 - Saves go through Home Assistant's own dashboard storage, so open dashboards update at once.
 
