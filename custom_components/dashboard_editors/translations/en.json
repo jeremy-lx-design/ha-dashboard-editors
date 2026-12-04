@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Dashboard Editors",
+        "description": "Adds an \"Edit dashboards\" page to the sidebar. Choose who may edit which dashboard in this integration's options."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Dashboard Editors is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Choose a dashboard",
+        "description": "Only dashboards stored in the UI (not YAML) can be shared. Administrators can always edit every dashboard.",
+        "data": { "dashboard": "Dashboard" }
+      },
+      "users": {
+        "title": "Who may edit {dashboard}",
+        "description": "These people will be able to change this dashboard from the \"Edit dashboards\" page, without being administrators.",
+        "data": { "users": "Editors" }
+      }
+    },
+    "abort": {
+      "no_dashboards": "There are no UI-managed dashboards. Create one under Settings > Dashboards first."
+    }
+  }
+}
