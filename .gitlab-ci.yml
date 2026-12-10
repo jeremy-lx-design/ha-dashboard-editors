@@ -5,3 +5,7 @@ include:
     file:
       - templates/base.yml
       - templates/python.yml
+      - templates/github-mirror.yml
+
+variables:
+  GITHUB_MIRROR: jeremy-lx-design/ha-dashboard-editors
