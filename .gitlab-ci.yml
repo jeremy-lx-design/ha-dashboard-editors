@@ -1,0 +1,7 @@
+# Jobs come from https://gitlab.com/jeremy-lx-design1/ci-templates
+include:
+  - project: jeremy-lx-design1/ci-templates
+    ref: main
+    file:
+      - templates/base.yml
+      - templates/python.yml
